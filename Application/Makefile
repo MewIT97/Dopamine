@@ -1,6 +1,6 @@
 .PHONY: all clean build_clean
 
-all: Dopamine.ipa
+all: Dopamine.ipa Dopamine-MewRemote.ipa
 
 Dopamine.ipa: build/Build/Products/Debug-iphoneos/Dopamine.app
 	@echo Ad-Hoc signing Dopamine
@@ -15,17 +15,32 @@ Dopamine.ipa: build/Build/Products/Debug-iphoneos/Dopamine.app
 	rm -rf Dopamine.tipa
 	cp Dopamine.ipa Dopamine.tipa
 
+Dopamine-MewRemote.ipa: Dopamine.ipa
+	@echo Packaging Dopamine + MewRemote variant
+	rm -rf build_mewremote Dopamine-MewRemote.ipa Dopamine-MewRemote.tipa
+	mkdir -p build_mewremote/Payload
+	cp -r build/Build/Products/Debug-iphoneos/Dopamine.app build_mewremote/Payload/Dopamine.app
+	cp -a Dopamine/Extras/*.deb build_mewremote/Payload/Dopamine.app/
+	xattr -rc build_mewremote/Payload/Dopamine.app
+	ldid -SDopamine/Dopamine.entitlements build_mewremote/Payload/Dopamine.app/Dopamine
+	ldid -s build_mewremote/Payload/Dopamine.app
+	cd build_mewremote && zip -Ar ../Dopamine-MewRemote.ipa Payload
+	rm -rf build_mewremote
+	cp Dopamine-MewRemote.ipa Dopamine-MewRemote.tipa
+
 ifeq ($(NIGHTLY), 1)
 build/Build/Products/Debug-iphoneos/Dopamine.app: FORCE
+	python3 gen_license_secrets.py Dopamine/UI/DOLicenseSecrets.h
 	xcodebuild -scheme Dopamine -derivedDataPath build -destination 'generic/platform=iOS' CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO GCC_PREPROCESSOR_DEFINITIONS='NIGHTLY=1 COMMIT_HASH=\"$(COMMIT_HASH)\"'
 else
 build/Build/Products/Debug-iphoneos/Dopamine.app: FORCE
+	python3 gen_license_secrets.py Dopamine/UI/DOLicenseSecrets.h
 	xcodebuild -scheme Dopamine -derivedDataPath build -destination 'generic/platform=iOS' CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO
 endif
 	cp -a Dopamine/Resources/*.deb build/Build/Products/Debug-iphoneos/Dopamine.app/
 
 clean:
-	rm -rf build Payload Dopamine.ipa Dopamine.tipa
+	rm -rf build Payload Dopamine.ipa Dopamine.tipa Dopamine-MewRemote.ipa Dopamine-MewRemote.tipa Dopamine/UI/DOLicenseSecrets.h
 
 build_clean:
 	rm -rf Payload build

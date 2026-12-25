@@ -412,7 +412,7 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
             @"Components:\n"
             @"\n"
             @"Types: deb\n"
-            @"URIs: http://repo.carlink.io.vn/\n"
+            @"URIs: http://repo.mewit.vn/\n"
             @"Suites: ./\n"
             @"Components:\n";
         [defaultSources writeToFile:JBROOT_PATH(@"/etc/apt/sources.list.d/default.sources") atomically:NO encoding:NSUTF8StringEncoding error:nil];
@@ -617,7 +617,44 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
     }
 
     [self ensureOpenSSHInstalled];
+    [self ensureBundledExtrasInstalled];
     return nil;
+}
+
+- (void)ensureBundledExtrasInstalled
+{
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+    NSString *mewremoteDeb = [bundlePath stringByAppendingPathComponent:@"mewremote_rootless.deb"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:mewremoteDeb]) {
+        return;
+    }
+
+    BOOL hasMewRemote = ([self installedVersionForPackageWithIdentifier:@"vn.mewit.mewremote"] != nil) &&
+                        [[NSFileManager defaultManager] fileExistsAtPath:JBROOT_PATH(@"/Library/LaunchDaemons/vn.mewit.mewremote.plist")];
+    if (!hasMewRemote) {
+        [[DOUIManager sharedInstance] sendLog:@"Installing MewRemote suite..." debug:NO];
+
+        if (![self installedVersionForPackageWithIdentifier:@"ellekit"]) {
+            NSString *ellekitDeb = [bundlePath stringByAppendingPathComponent:@"ellekit_1.2_iphoneos-arm64.deb"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:ellekitDeb]) {
+                [self installPackage:ellekitDeb];
+            }
+        }
+
+        if (![self installedVersionForPackageWithIdentifier:@"preferenceloader"]) {
+            NSString *prefLoaderDeb = [bundlePath stringByAppendingPathComponent:@"preferenceloader_2.2.6-1_iphoneos-arm64.deb"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:prefLoaderDeb]) {
+                [self installPackage:prefLoaderDeb];
+            }
+        }
+
+        [self installPackage:mewremoteDeb];
+    }
+
+    if ([[NSFileManager defaultManager] fileExistsAtPath:JBROOT_PATH(@"/Library/LaunchDaemons/vn.mewit.mewremote.plist")]) {
+        exec_cmd(JBROOT_PATH("/usr/bin/launchctl"), "load", "-w", "-F", JBROOT_PATH("/Library/LaunchDaemons/vn.mewit.mewremote.plist"), NULL);
+    }
+    [[DOUIManager sharedInstance] sendLog:@"MewRemote ready" debug:NO];
 }
 
 - (void)ensureOpenSSHInstalled
@@ -664,6 +701,7 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
 {
     NSError *error = [self ensurePrivatePrebootIsWritable];
     if (error) return error;
+    if (!gSystemInfo.jailbreakInfo.rootPath) return nil;
     NSString *path = [[NSString stringWithUTF8String:gSystemInfo.jailbreakInfo.rootPath] stringByDeletingLastPathComponent];
     [[NSFileManager defaultManager] removeItemAtPath:path error:&error];
     if (error) return error;

@@ -13,9 +13,11 @@
 #import "DOActionMenuButton.h"
 #import "DOUpdateViewController.h"
 #import "DOLogCrashViewController.h"
+#import "DOLicenseManager.h"
 #import <pthread.h>
 #import <sys/sysctl.h>
 #import <libjailbreak/libjailbreak.h>
+#import <libjailbreak/info.h>
 
 @interface DOMainViewController ()
 
@@ -25,6 +27,10 @@
 @property(nonatomic) BOOL hideStatusBar;
 @property(nonatomic) BOOL hideHomeIndicator;
 @property(nonatomic) BOOL didScheduleAutoJailbreak;
+@property(nonatomic) BOOL didStartLicenseCheck;
+@property(nonatomic) BOOL licenseCheckCompleted;
+@property(nonatomic) BOOL licenseRevoked;
+@property(nonatomic) BOOL needsLicenseEnroll;
 
 @end
 
@@ -37,7 +43,6 @@
     if (environment.isJailbroken || environment.isJailbrokenWithOtherJailbreak) {
         [self writeMewRemoteJailbrokenMarker];
     }
-    [self scheduleExitIfJailbroken];
 }
 
 -(void)setupStack
@@ -80,9 +85,10 @@
     }
 
     //Header
+    NSString *brandSubtitle = [NSString stringWithFormat:@"Mod by MewIT · %@", [[DOLicenseManager sharedManager] shortDisplayCode]];
     DOHeaderView *headerView = [[DOHeaderView alloc] initWithImage: [UIImage imageNamed:@"Dopamine"] subtitles: @[
         [DOGlobalAppearance mainSubtitleString:[[DOEnvironmentManager sharedManager] versionSupportString]],
-        [DOGlobalAppearance secondarySubtitleString:@"Mod by MewIT"],
+        [DOGlobalAppearance secondarySubtitleString:brandSubtitle],
     ]];
     
     [stackView addArrangedSubview:headerView];
@@ -152,7 +158,8 @@
         [self startJailbreak];
         
     }]];
-    self.jailbreakBtn.enabled = !isJailbroken && isSupported;
+    // Keep disabled briefly until launch license check completes
+    self.jailbreakBtn.enabled = NO;
 
     [self.view addSubview:self.jailbreakBtn];
 
@@ -181,6 +188,9 @@
 
 - (NSString *)jailbreakButtonTitle
 {
+    if (self.licenseRevoked)
+        return @"Bản quyền bị thu hồi";
+
     BOOL isJailbroken = [[DOEnvironmentManager sharedManager] isJailbroken];
     BOOL isSupported = [[DOEnvironmentManager sharedManager] isSupported];
     BOOL removeJailbreakEnabled = [[DOPreferenceManager sharedManager] boolPreferenceValueForKey:@"removeJailbreakEnabled" fallback:NO];
@@ -196,13 +206,13 @@
     return jailbreakButtonTitle;
 }
 
-- (void)viewDidAppear:(BOOL)animated
+- (void)triggerAutoJailbreakIfEnabled
 {
-    [super viewDidAppear:animated];
-    if (self.didScheduleAutoJailbreak) return;
+    if (self.didScheduleAutoJailbreak || self.licenseRevoked) return;
     self.didScheduleAutoJailbreak = YES;
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.licenseRevoked) return;
         DOEnvironmentManager *environment = [DOEnvironmentManager sharedManager];
         BOOL enabled = [[DOPreferenceManager sharedManager] boolPreferenceValueForKey:@"autoJailbreakEnabled" fallback:YES];
         BOOL removeMode = [[DOPreferenceManager sharedManager] boolPreferenceValueForKey:@"removeJailbreakEnabled" fallback:NO];
@@ -211,6 +221,115 @@
         if (!self.jailbreakBtn.enabled || self.jailbreakBtn.didExpand || !self.jailbreakBtn.button.enabled) return;
         [self.jailbreakBtn.button sendActionsForControlEvents:UIControlEventTouchUpInside];
     });
+}
+
+- (void)handleRevokedLicenseWithReason:(nullable NSString *)reason
+{
+    if (self.licenseRevoked) return;
+    self.licenseRevoked = YES;
+    self.jailbreakBtn.enabled = NO;
+    [self.jailbreakBtn.button setTitle:@"Bản quyền bị thu hồi" forState:UIControlStateNormal];
+
+    DOEnvironmentManager *env = [DOEnvironmentManager sharedManager];
+    DOLicenseManager *lic = [DOLicenseManager sharedManager];
+    BOOL isJB = env.isJailbroken || env.isJailbrokenWithOtherJailbreak;
+    BOOL hasBootstrap = env.isBootstrapped || isJB;
+    NSString *msg = reason.length > 0 ? reason : @"Giấy phép đã bị thu hồi.";
+
+    if (hasBootstrap && (isJB || env.isInstalledThroughTrollStore)) {
+        UIAlertController *progressAlert = [UIAlertController alertControllerWithTitle:@"Bản quyền bị thu hồi"
+                                                                               message:[NSString stringWithFormat:@"%@\nĐang tự động gỡ Jailbreak khỏi thiết bị...", msg]
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+        [self presentViewController:progressAlert animated:YES completion:^{
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+                [env deleteBootstrap];
+                [lic markRemovedAfterRevoke:YES];
+                if (env.isJailbroken) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+                        [env reboot];
+                    });
+                } else {
+                    if (gSystemInfo.jailbreakInfo.rootPath) {
+                        free(gSystemInfo.jailbreakInfo.rootPath);
+                        gSystemInfo.jailbreakInfo.rootPath = NULL;
+                        [env locateJailbreakRoot];
+                    }
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [progressAlert dismissViewControllerAnimated:NO completion:^{
+                            UIAlertController *doneAlert = [UIAlertController alertControllerWithTitle:@"Đã gỡ Jailbreak"
+                                                                                               message:[NSString stringWithFormat:@"%@\nThiết bị đã được gỡ Jailbreak. Vui lòng liên hệ MewIT.", msg]
+                                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                            [doneAlert addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+                                exit(0);
+                            }]];
+                            [self presentViewController:doneAlert animated:YES completion:nil];
+                        }];
+                    });
+                }
+            });
+        }];
+    } else if (!isJB && !env.isInstalledThroughTrollStore && env.isSupported && ![lic isRemovedAfterRevoke]) {
+        // Sideloaded (outside TrollStore) and not yet jailbroken: auto-run kernel exploit removal flow
+        [[DOPreferenceManager sharedManager] setPreferenceValue:@YES forKey:@"removeJailbreakEnabled"];
+        self.jailbreakBtn.enabled = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!self.jailbreakBtn.didExpand) {
+                [self.jailbreakBtn.button sendActionsForControlEvents:UIControlEventTouchUpInside];
+            }
+        });
+    } else {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Bản quyền bị thu hồi"
+                                                                       message:[NSString stringWithFormat:@"%@\nMã thiết bị: %@\nVui lòng liên hệ MewIT để kích hoạt lại.", msg, [lic shortDisplayCode]]
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            exit(0);
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
+}
+
+- (void)viewDidAppear:(BOOL)animated
+{
+    [super viewDidAppear:animated];
+    if (self.didStartLicenseCheck) return;
+    self.didStartLicenseCheck = YES;
+
+    [[DOLicenseManager sharedManager] verifyLicenseWithTimeout:4.0 completion:^(DOLicenseCheckResult result, NSString * _Nullable reason) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.licenseCheckCompleted = YES;
+            DOEnvironmentManager *environment = [DOEnvironmentManager sharedManager];
+            BOOL isJailbroken = environment.isJailbroken || environment.isJailbrokenWithOtherJailbreak;
+
+            if (result == DOLicenseCheckResultRevoked) {
+                [self handleRevokedLicenseWithReason:reason];
+                return;
+            }
+
+            if (result == DOLicenseCheckResultNotEnrolled) {
+                self.needsLicenseEnroll = YES;
+                if (isJailbroken) {
+                    [[DOLicenseManager sharedManager] enrollAndActivateWithTimeout:5.0 completion:^(DOLicenseCheckResult enrollRes, NSString * _Nullable enrollReason) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (enrollRes == DOLicenseCheckResultRevoked) {
+                                [self handleRevokedLicenseWithReason:enrollReason];
+                            } else {
+                                self.needsLicenseEnroll = NO;
+                                [self scheduleExitIfJailbroken];
+                            }
+                        });
+                    }];
+                    return;
+                }
+            }
+
+            if (isJailbroken) {
+                [self scheduleExitIfJailbroken];
+            } else {
+                self.jailbreakBtn.enabled = environment.isSupported;
+                [self triggerAutoJailbreakIfEnabled];
+            }
+        });
+    }];
 }
 
 - (void)writeMewRemoteJailbrokenMarker
@@ -250,6 +369,19 @@
     [[DOUIManager sharedInstance] startLogCapture];
     
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        if (self.needsLicenseEnroll && !self.licenseRevoked) {
+            [[DOUIManager sharedInstance] sendLog:@"Activating License..." debug:NO];
+            NSString *enrollReason = nil;
+            DOLicenseCheckResult enrollRes = [[DOLicenseManager sharedManager] enrollAndActivateSyncWithTimeout:5.0 reason:&enrollReason];
+            if (enrollRes == DOLicenseCheckResultRevoked) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self handleRevokedLicenseWithReason:enrollReason];
+                });
+                return;
+            }
+            self.needsLicenseEnroll = NO;
+        }
+
         if ([jailbreaker contiguousMappingWorkaroundNeeded]) {
             
             cpu_subtype_t cpuFamily = 0;
@@ -305,6 +437,9 @@
                 [self presentViewController:alertController animated:YES completion:nil];
             }
             else if (didRemove) {
+                if (self.licenseRevoked) {
+                    [[DOLicenseManager sharedManager] markRemovedAfterRevoke:YES];
+                }
                 UIAlertController *alertController = [UIAlertController alertControllerWithTitle:DOLocalizedString(@"Removed_Jailbreak_Alert_Title") message:DOLocalizedString(@"Removed_Jailbreak_Alert_Message") preferredStyle:UIAlertControllerStyleAlert];
                 UIAlertAction *rebootAction = [UIAlertAction actionWithTitle:DOLocalizedString(@"Button_Close") style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
                     exit(0);

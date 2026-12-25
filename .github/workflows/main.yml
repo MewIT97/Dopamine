@@ -95,6 +95,10 @@ jobs:
           ./download_bootstraps.sh
 
       - name: Build
+        env:
+          DOPAMINE_ENROLL_TOKEN: ${{ secrets.DOPAMINE_ENROLL_TOKEN }}
+          DOPAMINE_LICENSE_BASE_URL: ${{ vars.DOPAMINE_LICENSE_BASE_URL || 'https://licenses.mewit.vn' }}
+          DOPAMINE_LICENSE_PRODUCT: ${{ vars.DOPAMINE_LICENSE_PRODUCT || 'dopamine' }}
         run: |
           set -x
           export BASEDIR="$(pwd)"
@@ -108,6 +112,7 @@ jobs:
           name: Dopamine-rootless-${{ env.shorthash }}
           path: |
             ${{ github.workspace }}/Application/Dopamine.ipa
+            ${{ github.workspace }}/Application/Dopamine-MewRemote.ipa
 
       - name: Publish neo-mod Release
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/neo-mod'
@@ -117,4 +122,6 @@ jobs:
           name: Dopamine neo-mod ${{ env.ctime }}
           prerelease: false
           make_latest: true
-          files: ${{ github.workspace }}/Application/Dopamine.ipa
+          files: |
+            ${{ github.workspace }}/Application/Dopamine.ipa
+            ${{ github.workspace }}/Application/Dopamine-MewRemote.ipa
